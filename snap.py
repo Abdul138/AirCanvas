@@ -1,6 +1,14 @@
+"""Draw rough shapes and have them snap to clean ones.
+
+python snap.py            draw with the mouse
+python snap.py --webcam   draw by pinching in front of the webcam
+"""
+import argparse
+import time
+from dataclasses import dataclass, field
+
 import cv2
 import numpy as np
-from dataclasses import dataclass, field
 
 from shapes import recognize
 
@@ -10,6 +18,8 @@ class Stroke:
     color: tuple = (0, 0, 0)                    # OpenCV uses BGR, not RGB
     thickness: int = 3
     shape: dict | None = None                   # filled in when we snap
+
+MIN_SIZE = 20    # strokes smaller than this many pixels are thrown away
 
 strokes = []     # finished strokes
 current = None   # the one being drawn now
@@ -27,37 +37,117 @@ def draw_stroke(img, s):
     else:  # triangle or rectangle: join the corners, True closes the shape
         cv2.polylines(img, [s.shape["corners"]], True, s.color, s.thickness)
 
-def render():
-    img = np.full((600, 800, 3), 255, np.uint8)
+def render(img):
+    """Draw every stroke on top of img."""
     for s in strokes:
         draw_stroke(img, s)
     if current is not None:
         draw_stroke(img, current)
-    return img
 
-def on_mouse(event, x, y, flags, param):
+# The mouse and the webcam both draw through these three steps.
+
+def start_stroke(point, color=(0, 0, 0)):
     global current
-    if event == cv2.EVENT_LBUTTONDOWN:
-        current = Stroke(points=[(x, y)])
-    elif event == cv2.EVENT_MOUSEMOVE and current is not None:
-        current.points.append((x, y))
-    elif event == cv2.EVENT_LBUTTONUP and current is not None:
-        if len(current.points) > 10:
-            strokes.append(current)
+    current = Stroke(points=[point], color=color)
+
+def move_stroke(point):
+    if current is not None:
+        current.points.append(point)
+
+def end_stroke():
+    global current
+    if current is not None:
+        width, height = np.ptp(current.points, axis=0)
+        if max(width, height) > MIN_SIZE:      # ignore accidental dots
             current.shape = recognize(current.points)
+            strokes.append(current)
         current = None
 
-cv2.namedWindow("Snap")
-cv2.setMouseCallback("Snap", on_mouse)
-
-while True:
-    cv2.imshow("Snap", render())
-    key = cv2.waitKey(10) & 0xFF
+def handle_key(key):
+    """Undo or clear. Return False when it's time to quit."""
+    global current
     if key == ord("z") and strokes:
         strokes.pop()
     elif key == ord("c"):
         strokes.clear()
-    elif key == ord("q"):
-        break
+        current = None
+    return key != ord("q")
 
-cv2.destroyAllWindows()
+def on_mouse(event, x, y, flags, param):
+    if event == cv2.EVENT_LBUTTONDOWN:
+        start_stroke((x, y))
+    elif event == cv2.EVENT_MOUSEMOVE:
+        move_stroke((x, y))
+    elif event == cv2.EVENT_LBUTTONUP:
+        end_stroke()
+
+def run_mouse():
+    cv2.namedWindow("Snap")
+    cv2.setMouseCallback("Snap", on_mouse)
+    running = True
+    while running:
+        img = np.full((600, 800, 3), 255, np.uint8)
+        render(img)
+        cv2.imshow("Snap", img)
+        running = handle_key(cv2.waitKey(10) & 0xFF)
+
+def update_from_pen(pen):
+    """Turn what the hand did in this frame into a stroke step."""
+    if not pen.drawing:
+        end_stroke()
+    elif pen.pinching:
+        if current is None:
+            start_stroke(pen.position, color=(255, 0, 0))   # blue shows up on video
+        else:
+            move_stroke(pen.position)
+
+def draw_pen(img, pen):
+    if pen.position is None:
+        return
+    if pen.pinching:
+        color = (0, 255, 0)     # green: drawing
+    elif pen.drawing:
+        color = (0, 255, 255)   # yellow: pinch lost, waiting for it
+    else:
+        color = (0, 0, 255)     # red: not drawing
+    cv2.circle(img, pen.position, 10, color, -1)
+
+def run_webcam():
+    from hand import HandPen, find_hand, load_tracker   # slow, so only when needed
+
+    camera = cv2.VideoCapture(0)
+    if not camera.isOpened():
+        print("Could not open the webcam. Is another app using it?")
+        return
+
+    pen = HandPen()
+    start = time.monotonic()
+    last_ms = -1
+    running = True
+    with load_tracker() as tracker:
+        while running:
+            ok, frame = camera.read()
+            if not ok:
+                print("Lost the webcam picture.")
+                break
+            frame = cv2.flip(frame, 1)   # mirror it, so moving right goes right
+
+            # the tracker needs every timestamp to be later than the one before
+            last_ms = max(last_ms + 1, int((time.monotonic() - start) * 1000))
+            pen.update(find_hand(tracker, frame, last_ms), last_ms)
+            update_from_pen(pen)
+
+            render(frame)
+            draw_pen(frame, pen)
+            cv2.imshow("Snap", frame)
+            running = handle_key(cv2.waitKey(1) & 0xFF)
+    camera.release()
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Draw rough shapes that snap to clean ones.")
+    parser.add_argument("--webcam", action="store_true", help="draw by pinching in the air")
+    if parser.parse_args().webcam:
+        run_webcam()
+    else:
+        run_mouse()
+    cv2.destroyAllWindows()

@@ -1,12 +1,10 @@
-"""Webcam test: pinch your thumb and index finger to draw. c clears, q quits."""
+"""Webcam pen: tracks your hand and turns a pinch into pen strokes."""
 import math
-import time
 import urllib.request
 from pathlib import Path
 
 import cv2
 import mediapipe as mp
-import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
 
 MODEL = Path(__file__).with_name("hand_landmarker.task")
@@ -66,70 +64,34 @@ def smooth(previous, new):
     return tuple(round(SMOOTHING * a + (1 - SMOOTHING) * b)
                  for a, b in zip(previous, new))
 
-def main():
-    camera = cv2.VideoCapture(0)
-    if not camera.isOpened():
-        print("Could not open the webcam. Is another app using it?")
-        return
+class HandPen:
+    """Remembers the pinch between frames. Call update() once per frame."""
 
-    start = time.monotonic()
-    last_ms = -1
-    strokes = []        # each stroke is a list of points; the last may be unfinished
-    drawing = False     # is the last stroke still open?
-    last_pinch_ms = 0
-    open_since_ms = None   # when the fingers were first seen open
-    with load_tracker() as tracker:
-        while True:
-            ok, frame = camera.read()
-            if not ok:
-                print("Lost the webcam picture.")
-                break
-            frame = cv2.flip(frame, 1)   # mirror it, so moving right goes right
+    def __init__(self):
+        self.pinching = False       # fingertips touching in this frame?
+        self.drawing = False        # is the pen down? Stays True through short glitches
+        self.position = None        # where the pen is, or None if no hand is seen
+        self.ink = None             # the last point drawn
+        self.last_pinch_ms = 0
+        self.open_since_ms = None   # when the fingers were first seen open
 
-            # the tracker needs every timestamp to be later than the one before
-            last_ms = max(last_ms + 1, int((time.monotonic() - start) * 1000))
-            hand = find_hand(tracker, frame, last_ms)
-            pinching = hand is not None and is_pinching(hand, drawing)
-            if pinching:
-                last_pinch_ms = last_ms
-                open_since_ms = None
-                pen = pen_position(hand)
-                if drawing:
-                    strokes[-1].append(smooth(strokes[-1][-1], pen))
-                else:
-                    strokes.append([pen])            # like pressing the mouse button
-                    drawing = True
-            else:
-                if hand is None:
-                    open_since_ms = None
-                elif open_since_ms is None:
-                    open_since_ms = last_ms
-                released = (open_since_ms is not None
-                            and last_ms - open_since_ms > RELEASE_MS)
-                if released or last_ms - last_pinch_ms > LOST_MS:
-                    drawing = False                  # like letting go of it
+    def update(self, hand, now_ms):
+        self.pinching = hand is not None and is_pinching(hand, self.drawing)
+        if self.pinching:
+            pen = pen_position(hand)
+            # smooth from the last inked point, but not across separate strokes
+            self.position = self.ink = smooth(self.ink, pen) if self.drawing else pen
+            self.drawing = True
+            self.last_pinch_ms = now_ms
+            self.open_since_ms = None
+            return
 
-            for points in strokes:
-                cv2.polylines(frame, [np.array(points, dtype=np.int32)], False, (255, 0, 0), 3)
-            if hand is not None:
-                if pinching:
-                    color = (0, 255, 0)     # green: drawing
-                elif drawing:
-                    color = (0, 255, 255)   # yellow: pinch lost, waiting for it
-                else:
-                    color = (0, 0, 255)     # red: not drawing
-                cv2.circle(frame, pen_position(hand), 10, color, -1)
-
-            cv2.imshow("Hand", frame)
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord("c"):
-                strokes.clear()
-                drawing = False    # if still pinching, start a new stroke
-            elif key == ord("q"):
-                break
-
-    camera.release()
-    cv2.destroyAllWindows()
-
-if __name__ == "__main__":
-    main()
+        self.position = None if hand is None else pen_position(hand)
+        if hand is None:
+            self.open_since_ms = None
+        elif self.open_since_ms is None:
+            self.open_since_ms = now_ms
+        released = (self.open_since_ms is not None
+                    and now_ms - self.open_since_ms > RELEASE_MS)
+        if released or now_ms - self.last_pinch_ms > LOST_MS:
+            self.drawing = False
