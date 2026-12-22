@@ -28,7 +28,8 @@ The first webcam run downloads an 8 MB hand-tracking model.
 1. Strokes whose ends are far apart compared to the path drawn become lines.
 2. For closed strokes, overshooting ends are trimmed off.
 3. A triangle, a rectangle and an ellipse are each fitted to the stroke's outline.
-4. The shape that overlaps the stroke best wins. If nothing overlaps by at least 80%, the stroke stays as drawn.
+4. The shape that overlaps the stroke best wins. A circle must also clearly beat a loose four-cornered outline, or the stroke becomes a rectangle.
+5. If nothing overlaps by at least 80%, the stroke stays as drawn.
 
 `shapes.py` handles recognition and only needs a list of points, so it doesn't depend on where they come from. `snap.py` handles the window, input and drawing. `hand.py` tracks the hand and turns a pinch into pen strokes.
 

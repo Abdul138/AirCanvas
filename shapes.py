@@ -1,6 +1,10 @@
 import cv2
 import numpy as np
 
+# A circle must beat the best four-cornered outline by this much. Raise it if
+# rough rectangles become circles; lower it if circles become rectangles.
+CIRCLE_LEAD = 0.05
+
 def trim_ends(pts):
     """Cut off tails: join the stroke where its start and end come closest."""
     n = max(2, len(pts) // 4)
@@ -15,14 +19,14 @@ def match_area(corners, area):
     scale = np.sqrt(area / cv2.contourArea(corners))
     return (center + (corners - center) * scale).astype(np.float32)
 
-def fit_triangle(hull):
-    """Simplify the outline until 3 corners are left, or return None."""
+def fit_polygon(hull, sides):
+    """Simplify the outline until this many corners are left, or return None."""
     perimeter = cv2.arcLength(hull, True)
-    for tolerance in np.arange(0.01, 0.20, 0.005):
+    for tolerance in np.arange(0.01, 0.20, 0.0025):
         corners = cv2.approxPolyDP(hull, tolerance * perimeter, True)
-        if len(corners) <= 3:
+        if len(corners) <= sides:
             break
-    if len(corners) != 3:
+    if len(corners) != sides:
         return None
     return match_area(corners.reshape(-1, 2), cv2.contourArea(hull))
 
@@ -64,7 +68,7 @@ def recognize(points):
         return None
 
     # fit every shape, then keep the one that overlaps the stroke best
-    triangle = fit_triangle(hull)
+    triangle = fit_polygon(hull, 3)
     rectangle = match_area(cv2.boxPoints(cv2.minAreaRect(hull)), area)
     center, stretch, ellipse = fit_ellipse(hull)
     scores = {
@@ -73,9 +77,17 @@ def recognize(points):
         "circle": overlap(hull, ellipse),
     }
     kind = max(scores, key=scores.get)
+
+    # rounded, uneven rectangles can look like circles, so check for 4 corners
+    if kind == "circle":
+        four_sided = fit_polygon(hull, 4)
+        if four_sided is not None:
+            scores["four corners"] = overlap(hull, four_sided)
+            if scores["circle"] - scores["four corners"] < CIRCLE_LEAD:
+                kind = "rectangle"
     print(kind, {k: round(float(v), 2) for k, v in scores.items()})
 
-    if scores[kind] < 0.8:       # nothing fits well enough
+    if max(scores.values()) < 0.8:   # nothing fits well enough
         return None
     if kind == "circle":
         if stretch > 2:          # a long oval, not a circle
