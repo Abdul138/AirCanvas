@@ -21,6 +21,10 @@ class Stroke:
 
 MIN_SIZE = 20    # strokes smaller than this many pixels are thrown away
 
+# The tracker mixes up fingers when your wrist is out of the picture. So it sees
+# the whole picture, but the window leaves out this much of the bottom.
+HIDDEN_BOTTOM = 0.25
+
 strokes = []     # finished strokes
 current = None   # the one being drawn now
 
@@ -137,6 +141,8 @@ def run_webcam():
             pen.update(find_hand(tracker, frame, last_ms), last_ms)
             update_from_pen(pen)
 
+            visible = round(frame.shape[0] * (1 - HIDDEN_BOTTOM))
+            frame = frame[:visible]
             render(frame)
             draw_pen(frame, pen)
             cv2.imshow("Snap", frame)
